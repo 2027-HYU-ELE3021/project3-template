@@ -110,3 +110,17 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+// Project 3: fill the struct swapstat at the user address in a0.
+uint64
+sys_swapstat(void)
+{
+  return -1;
+}
+
+// Project 3: is the page containing the user address in a0 in memory?
+uint64
+sys_isresident(void)
+{
+  return -1;
+}

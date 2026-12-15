@@ -12,3 +12,5 @@
 #define FSSIZE      2000              // size of file system in blocks
 #define MAXPATH     128               // maximum file path name
 #define USERSTACK   1                 // user stack pages
+#define MAXUSERFRAMES 256             // system-wide limit on user frames
+#define NSWAPSLOTS  1024              // swap slots after the file system, 1 slot = 1 page

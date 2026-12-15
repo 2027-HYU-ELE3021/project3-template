@@ -9,3 +9,10 @@ struct stat {
   short nlink; // Number of links to file
   uint64 size; // Size of file in bytes
 };
+
+struct swapstat {
+  int nframes;  // user frames in use
+  int nslots;   // swap slots in use
+  int nswapin;  // pages swapped in since boot
+  int nswapout; // pages swapped out since boot
+};

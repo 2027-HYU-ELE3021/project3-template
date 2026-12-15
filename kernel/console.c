@@ -119,8 +119,13 @@ consoleread(int user_dst, uint64 dst, int n)
     }
 
     // copy the input byte to the user-space buffer.
+    // either_copyout() may sleep (a swap-in reads the disk), so it must not
+    // be called while holding cons.lock.
     cbuf = c;
-    if (either_copyout(user_dst, dst, &cbuf, 1) == -1)
+    release(&cons.lock);
+    int r = either_copyout(user_dst, dst, &cbuf, 1);
+    acquire(&cons.lock);
+    if (r == -1)
       break;
 
     dst++;

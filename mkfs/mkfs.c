@@ -175,6 +175,13 @@ main(int argc, char *argv[])
 
   balloc(freeblock);
 
+  // Reserve the swap area: NSWAPSLOTS pages right after the file system.
+  // The file system never uses blocks at or beyond FSSIZE.
+  if (ftruncate(fsfd, (off_t)(FSSIZE + NSWAPSLOTS * (4096 / BSIZE)) * BSIZE) < 0) {
+    perror("ftruncate");
+    exit(1);
+  }
+
   exit(0);
 }
 

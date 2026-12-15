@@ -215,8 +215,16 @@ alloc3_desc(int *idx)
 void
 virtio_disk_rw(struct buf *b, int write)
 {
-  uint64 sector = b->blockno * (BSIZE / 512);
+  virtio_disk_rw_raw(b, (uint64)b->data, BSIZE, b->blockno * (BSIZE / 512),
+                     write);
+}
 
+// Transfer len bytes at physical address data, starting at the given
+// sector. b is only used to wait for the request to finish.
+void
+virtio_disk_rw_raw(struct buf *b, uint64 data, uint len, uint64 sector,
+                   int write)
+{
   acquire(&disk.vdisk_lock);
 
   // the spec's Section 5.2 says that legacy block operations use
@@ -252,8 +260,8 @@ virtio_disk_rw(struct buf *b, int write)
   disk.desc[idx[0]].flags = VRING_DESC_F_NEXT;
   disk.desc[idx[0]].next = idx[1];
 
-  disk.desc[idx[1]].addr = (uint64)b->data;
-  disk.desc[idx[1]].len = BSIZE;
+  disk.desc[idx[1]].addr = data;
+  disk.desc[idx[1]].len = len;
   if (write)
     disk.desc[idx[1]].flags = 0; // device reads b->data
   else

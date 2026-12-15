@@ -130,6 +130,11 @@ int             strlen(const char*);
 int             strncmp(const char*, const char*, uint);
 char*           strncpy(char*, const char*, int);
 
+// swap.c
+void            swapinit(void);
+void            swapread(int, uint64);
+void            swapwrite(int, uint64);
+
 // syscall.c
 void            argint(int, int*);
 int             argstr(int, char*, int);
@@ -180,6 +185,7 @@ void            plic_complete(int);
 // virtio_disk.c
 void            virtio_disk_init(void);
 void            virtio_disk_rw(struct buf *, int);
+void            virtio_disk_rw_raw(struct buf *, uint64, uint, uint64, int);
 void            virtio_disk_intr(void);
 
 // number of elements in fixed-size array

@@ -8,6 +8,12 @@
 #include "kernel/memlayout.h"
 #include "kernel/riscv.h"
 
+// Project 3: user memory is limited to MAXUSERFRAMES frames plus NSWAPSLOTS
+// swap slots. sbrkmuch needs "a lot of memory" to be allocated, so it is scaled
+// to that limit instead of the original fixed 100MB. (sbrkfail needs some
+// allocation to fail, which 100MB does whether or not the limit is enforced.)
+#define BIGMEM ((MAXUSERFRAMES + NSWAPSLOTS / 2) * PGSIZE)
+
 //
 // Tests xv6 system calls.  usertests without arguments runs them all
 // and usertests <name> runs <name> test. The test runner creates for
@@ -2157,7 +2163,7 @@ sbrkbasic(char *s)
 void
 sbrkmuch(char *s)
 {
-  enum { BIG = 100 * 1024 * 1024 };
+  enum { BIG = BIGMEM };
   char *c, *oldbrk, *a, *lastaddr, *p;
   uint64 amt;
 
@@ -2685,7 +2691,12 @@ badarg(char *s)
 
 #define REGION_SZ (1024 * 1024 * 1024)
 
-// Touch a page every 64 pages, which with lazy allocation
+// Project 3: lazy_alloc touches BIGMEM / PGSIZE / 2 pages spread over the
+// region (the original touched a page every 64 pages, 4096 pages in all, more
+// than frames plus swap slots can hold).
+#define LAZY_STRIDE (PGSIZE * (REGION_SZ / BIGMEM) * 2)
+
+// Touch a page every LAZY_STRIDE bytes, which with lazy allocation
 // causes one page to be allocated.
 void
 lazy_alloc(char *s)
@@ -2699,10 +2710,10 @@ lazy_alloc(char *s)
   }
   new_end = prev_end + REGION_SZ;
 
-  for (i = prev_end + PGSIZE; i < new_end; i += 64 * PGSIZE)
+  for (i = prev_end + PGSIZE; i < new_end; i += LAZY_STRIDE)
     *(char **)i = i;
 
-  for (i = prev_end + PGSIZE; i < new_end; i += 64 * PGSIZE) {
+  for (i = prev_end + PGSIZE; i < new_end; i += LAZY_STRIDE) {
     if (*(char **)i != i) {
       printf("failed to read value from memory\n");
       exit(1);
