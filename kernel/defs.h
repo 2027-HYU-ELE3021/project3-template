@@ -130,6 +130,16 @@ int             strlen(const char*);
 int             strncmp(const char*, const char*, uint);
 char*           strncpy(char*, const char*, int);
 
+// frame.c
+struct swapstat;
+void            frameinit(void);
+uint64          uframe_alloc(pagetable_t, uint64, int);
+void            uunmap_page(pte_t *);
+uint64          uswapin(pagetable_t, uint64);
+int             ucopy(pagetable_t, pagetable_t, uint64);
+int             uresident(pagetable_t, uint64);
+void            uswapstat(struct swapstat *);
+
 // swap.c
 void            swapinit(void);
 void            swapread(int, uint64);

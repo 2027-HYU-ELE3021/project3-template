@@ -1,6 +1,7 @@
 #include "types.h"
 #include "riscv.h"
 #include "defs.h"
+#include "stat.h"
 #include "param.h"
 #include "memlayout.h"
 #include "spinlock.h"
@@ -115,12 +116,23 @@ sys_uptime(void)
 uint64
 sys_swapstat(void)
 {
-  return -1;
+  uint64 addr;
+  struct swapstat st;
+  struct proc *p = myproc();
+
+  argaddr(0, &addr);
+  uswapstat(&st);
+  if (copyout(p->pagetable, p->sz, addr, (char *)&st, sizeof(st)) < 0)
+    return -1;
+  return 0;
 }
 
 // Project 3: is the page containing the user address in a0 in memory?
 uint64
 sys_isresident(void)
 {
-  return -1;
+  uint64 va;
+
+  argaddr(0, &va);
+  return uresident(myproc()->pagetable, va);
 }

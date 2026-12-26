@@ -11,8 +11,9 @@
 //   4 fork    fork() copies swapped-out pages, exit() frees frames and slots
 //
 // If the kernel panics with "sched locks" or "acquire", something sleeps or
-// wakes others up while holding a spinlock: see "Sleeping Safely" (kfork,
-// kwait). A test that gives no result for 60 seconds is reported as FAIL.
+// wakes others up while holding a spinlock (for example, swapread() or
+// swapwrite() called while holding ftlock): see "Sleeping Safely".
+// A test that gives no result for 60 seconds is reported as FAIL.
 // If nothing is printed at all, the kernel itself is stuck (for example,
 // Clock loops forever).
 //

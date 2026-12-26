@@ -267,12 +267,16 @@ kfork(void)
     return -1;
   }
 
-  // Copy user memory from parent to child.
+  // Copy user memory from parent to child. This may sleep for swapping, so
+  // do not hold np->lock across it. np is not RUNNABLE yet, so it is not used.
+  release(&np->lock);
   if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
+    acquire(&np->lock);
     freeproc(np);
     release(&np->lock);
     return -1;
   }
+  acquire(&np->lock);
   np->sz = p->sz;
 
   // copy saved user registers.
@@ -387,13 +391,16 @@ kwait(uint64 addr)
         if (pp->state == ZOMBIE) {
           // Found one.
           pid = pp->pid;
-          if (addr != 0 &&
-              copyout(p->pagetable, p->sz, addr, (char *)&pp->xstate,
-                      sizeof(pp->xstate)) < 0) {
-            release(&pp->lock);
-            release(&wait_lock);
+          // copyout() may sleep to swap a page in, so do it without
+          // holding spinlocks. Only this parent frees pp, so it stays.
+          int xstate = pp->xstate;
+          release(&pp->lock);
+          release(&wait_lock);
+          if (addr != 0 && copyout(p->pagetable, p->sz, addr, (char *)&xstate,
+                                   sizeof(xstate)) < 0)
             return -1;
-          }
+          acquire(&wait_lock);
+          acquire(&pp->lock);
           pp->parent = 0;
           freeproc(pp);
           release(&pp->lock);
