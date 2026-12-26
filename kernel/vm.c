@@ -202,13 +202,12 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   for (a = va; a < va + npages * PGSIZE; a += PGSIZE) {
     if ((pte = walk(pagetable, a, 0)) == 0) // leaf page table entry allocated?
       continue;
-    if ((*pte & PTE_V) == 0) // has physical page been allocated?
-      continue;
     if (do_free) {
-      uint64 pa = PTE2PA(*pte);
-      kfree((void *)pa);
+      uunmap_page(pte); // frame or swap slot, and the PTE, under one lock
+      continue;
     }
-    *pte = 0;
+    if (*pte & PTE_V)
+      *pte = 0;
   }
 }
 
@@ -225,15 +224,8 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
 
   oldsz = PGROUNDUP(oldsz);
   for (a = oldsz; a < newsz; a += PGSIZE) {
-    mem = kalloc();
+    mem = (char *)uframe_alloc(pagetable, a, PTE_R | PTE_U | xperm);
     if (mem == 0) {
-      uvmdealloc(pagetable, a, oldsz);
-      return 0;
-    }
-    memset(mem, 0, PGSIZE);
-    if (mappages(pagetable, a, PGSIZE, (uint64)mem, PTE_R | PTE_U | xperm) !=
-        0) {
-      kfree(mem);
       uvmdealloc(pagetable, a, oldsz);
       return 0;
     }
@@ -299,24 +291,15 @@ int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
   pte_t *pte;
-  uint64 pa, i;
-  uint flags;
-  char *mem;
+  uint64 i;
 
   for (i = 0; i < sz; i += PGSIZE) {
     if ((pte = walk(old, i, 0)) == 0)
       continue; // page table entry hasn't been allocated
-    if ((*pte & PTE_V) == 0)
+    if ((*pte & (PTE_V | PTE_S)) == 0)
       continue; // physical page hasn't been allocated
-    pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte);
-    if ((mem = kalloc()) == 0)
+    if (ucopy(old, new, i) < 0) // resident or swapped out
       goto err;
-    memmove(mem, (char *)pa, PGSIZE);
-    if (mappages(new, i, PGSIZE, (uint64)mem, flags) != 0) {
-      kfree(mem);
-      goto err;
-    }
   }
   return 0;
 
@@ -458,7 +441,14 @@ copyinstr(pagetable_t pagetable, uint64 psz, char *dst, uint64 srcva,
 uint64
 vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
 {
-  uint64 mem;
+  pte_t *pte;
+
+  if (va >= MAXVA)
+    return 0;
+  // A swapped-out page: bring it back.
+  pte = walk(pagetable, PGROUNDDOWN(va), 0);
+  if (pte && (*pte & PTE_S))
+    return uswapin(pagetable, PGROUNDDOWN(va));
 
   if (va >= psz)
     return 0;
@@ -466,15 +456,7 @@ vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
   if (ismapped(pagetable, va)) {
     return 0;
   }
-  mem = (uint64)kalloc();
-  if (mem == 0)
-    return 0;
-  memset((void *)mem, 0, PGSIZE);
-  if (mappages(pagetable, va, PGSIZE, mem, PTE_W | PTE_U | PTE_R) != 0) {
-    kfree((void *)mem);
-    return 0;
-  }
-  return mem;
+  return uframe_alloc(pagetable, va, PTE_W | PTE_U | PTE_R);
 }
 
 int

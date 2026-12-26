@@ -154,6 +154,7 @@ UPROGS=\
 	$U/_dorphan\
 	$U/_sync\
 	$U/_swapbasic\
+	$U/_swaptest\
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)

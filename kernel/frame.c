@@ -1,4 +1,4 @@
-// User frame table and swapping (Project 3).
+// User frame table and swapping (Project 3 reference solution).
 //
 // Every user page in memory has an entry in frames[]: its physical address,
 // and the page table and virtual address it is mapped at (so that its PTE can
@@ -28,6 +28,9 @@
 #include "stat.h"
 #include "defs.h"
 
+#define SWAPPTE(slot, flags) (((uint64)(slot) << 10) | (((flags) & ~PTE_V) | PTE_S))
+#define PTE2SLOT(pte)        ((int)((pte) >> 10))
+
 enum fstate { FREE, USED };
 
 struct frame {
@@ -53,6 +56,18 @@ frameinit(void)
   hand = 0;
 }
 
+// A free swap slot, marked in use. -1 if none. Called with ftlock held.
+static int
+slot_alloc(void)
+{
+  for (int i = 0; i < NSWAPSLOTS; i++)
+    if (!slotused[i]) {
+      slotused[i] = 1;
+      return i;
+    }
+  return -1;
+}
+
 // Find a frame for the new page at (pt, va) and record it in frames[].
 // Use the empty entry with the smallest index; if there is none, evict a page
 // with the Clock algorithm and give its entry to the new page.
@@ -62,9 +77,62 @@ frameinit(void)
 uint64
 getframe(pagetable_t pt, uint64 va)
 {
-  (void)pt;
-  (void)va;
-  return 0;
+  acquire(&ftlock);
+
+  // An empty entry: the smallest index. The hand does not move.
+  for (int i = 0; i < MAXUSERFRAMES; i++) {
+    if (frames[i].state == FREE) {
+      uint64 pa = (uint64)kalloc();
+      if (pa) {
+        frames[i].state = USED;
+        frames[i].pa = pa;
+        frames[i].pt = pt;
+        frames[i].va = va;
+      }
+      release(&ftlock);
+      return pa;
+    }
+  }
+
+  // Clock: clear set accessed bits until a page with PTE_A = 0 is found.
+  struct frame *f;
+  pte_t *pte;
+  for (;;) {
+    f = &frames[hand];
+    if (f->state == USED) {
+      pte = walk(f->pt, f->va, 0);
+      if (pte == 0 || (*pte & PTE_V) == 0)
+        panic("clock: frame without a mapping");
+      if ((*pte & PTE_A) == 0)
+        break;
+      *pte &= ~PTE_A;
+      sfence_vma();
+    }
+    hand = (hand + 1) % MAXUSERFRAMES;
+  }
+
+  int slot = slot_alloc();
+  if (slot < 0) {
+    release(&ftlock);
+    return 0;
+  }
+
+  // Invalidate the PTE before writing, so the owner faults and waits on swaplock.
+  uint64 pa = f->pa;
+  *pte = SWAPPTE(slot, PTE_FLAGS(*pte));
+  sfence_vma();
+  hand = (hand + 1) % MAXUSERFRAMES;
+  release(&ftlock);
+
+  swapwrite(slot, pa);
+
+  // The frame now belongs to the new page.
+  acquire(&ftlock);
+  nswapout++;
+  f->pt = pt;
+  f->va = va;
+  release(&ftlock);
+  return pa;
 }
 
 // Remove the entry of the frame at physical address pa from frames[].
@@ -72,7 +140,13 @@ getframe(pagetable_t pt, uint64 va)
 void
 forget(uint64 pa)
 {
-  (void)pa;
+  for (int i = 0; i < MAXUSERFRAMES; i++) {
+    if (frames[i].state == USED && frames[i].pa == pa) {
+      frames[i].state = FREE;
+      return;
+    }
+  }
+  panic("forget: unknown frame");
 }
 
 // Get a zeroed frame for the new user page at (pt, va) and map it there with
@@ -80,15 +154,21 @@ forget(uint64 pa)
 uint64
 uframe_alloc(pagetable_t pt, uint64 va, int perm)
 {
-  uint64 pa = 0;
-
+  // Get the frame, fill it and map it before releasing swaplock. Once
+  // swaplock is released, another process's Clock may look at every frame
+  // in the table, so a frame in the table must already be mapped.
   acquiresleep(&swaplock);
-  // Get the frame, fill it with zeros and map it, all before releasing
-  // swaplock. Once swaplock is released, another process's Clock may look at
-  // every frame in the table, so a frame in the table must already be mapped.
-  (void)pt;
-  (void)va;
-  (void)perm;
+  uint64 pa = getframe(pt, va);
+  if (pa) {
+    memset((void *)pa, 0, PGSIZE);
+    if (mappages(pt, va, PGSIZE, pa, perm | PTE_A) != 0) {
+      acquire(&ftlock);
+      forget(pa);
+      release(&ftlock);
+      kfree((void *)pa);
+      pa = 0;
+    }
+  }
   releasesleep(&swaplock);
   return pa;
 }
@@ -102,7 +182,19 @@ uframe_alloc(pagetable_t pt, uint64 va, int perm)
 void
 uunmap_page(pte_t *pte)
 {
-  (void)pte;
+  uint64 pa = 0;
+
+  acquire(&ftlock);
+  if (*pte & PTE_V) {
+    pa = PTE2PA(*pte);
+    forget(pa);
+  } else if (*pte & PTE_S) {
+    slotused[PTE2SLOT(*pte)] = 0;
+  }
+  *pte = 0;
+  release(&ftlock);
+  if (pa)
+    kfree((void *)pa);
 }
 
 // A page fault on the swap PTE of (pt, va): get a frame, read the page back
@@ -113,11 +205,26 @@ uunmap_page(pte_t *pte)
 uint64
 uswapin(pagetable_t pt, uint64 va)
 {
-  uint64 pa = 0;
-
   acquiresleep(&swaplock);
-  (void)pt;
-  (void)va;
+  pte_t *pte = walk(pt, va, 0);
+  if (pte == 0 || (*pte & PTE_S) == 0) { // brought in while we waited
+    releasesleep(&swaplock);
+    return (pte && (*pte & PTE_V)) ? PTE2PA(*pte) : 0;
+  }
+  uint64 pa = getframe(pt, va);
+  if (pa == 0) {
+    releasesleep(&swaplock);
+    return 0;
+  }
+  int slot = PTE2SLOT(*pte);
+  int flags = PTE_FLAGS(*pte);
+  swapread(slot, pa);
+  *pte = PA2PTE(pa) | ((flags & ~PTE_S) | PTE_V | PTE_A);
+  sfence_vma();
+  acquire(&ftlock);
+  slotused[slot] = 0;
+  nswapin++;
+  release(&ftlock);
   releasesleep(&swaplock);
   return pa;
 }
@@ -128,17 +235,31 @@ uswapin(pagetable_t pt, uint64 va)
 int
 ucopy(pagetable_t old, pagetable_t new, uint64 va)
 {
-  int r = -1;
-
   acquiresleep(&swaplock);
-  // Get a frame for the child, fill it with the parent's page and map it in
-  // the child, all before releasing swaplock. Getting the frame may evict
-  // this very page of the parent: look at the parent's PTE only after that.
-  (void)old;
-  (void)new;
-  (void)va;
+  uint64 pa = getframe(new, va);
+  if (pa == 0) {
+    releasesleep(&swaplock);
+    return -1;
+  }
+  // Look at the parent's PTE only now: getframe() may have evicted this
+  // very page of the parent.
+  pte_t *pte = walk(old, va, 0);
+  int flags = PTE_FLAGS(*pte);
+  if (*pte & PTE_V)
+    memmove((void *)pa, (void *)PTE2PA(*pte), PGSIZE);
+  else
+    swapread(PTE2SLOT(*pte), pa);
+  flags = (flags & ~(PTE_S | PTE_V)) | PTE_A;
+  if (mappages(new, va, PGSIZE, pa, flags) != 0) {
+    acquire(&ftlock);
+    forget(pa);
+    release(&ftlock);
+    kfree((void *)pa);
+    releasesleep(&swaplock);
+    return -1;
+  }
   releasesleep(&swaplock);
-  return r;
+  return 0;
 }
 
 // isresident(): 1 if the page at va is in memory, 0 if it is swapped out,
